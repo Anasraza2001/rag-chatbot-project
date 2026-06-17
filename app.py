@@ -184,18 +184,29 @@ def retrieve_relevant_chunks(
 
 
 def generate_answer(client: genai.Client, question: str, retrieved_chunks: List[Dict]) -> str:
-    """Generate answer using retrieved document context."""
+    """Generate answer using retrieved document context with safe error handling."""
+
+    if not retrieved_chunks:
+        return "The answer is not available in the uploaded document."
+
+    best_score = max(chunk.get("score", 0) for chunk in retrieved_chunks)
+
+    if best_score < 0.30:
+        return "The answer is not available in the uploaded document."
+
     context_parts = []
     for i, chunk in enumerate(retrieved_chunks, start=1):
         context_parts.append(
             f"Source {i}: {chunk['source']} | Page: {chunk['page']} | Chunk: {chunk['chunk_no']}\n{chunk['text']}"
         )
+
     context = "\n\n".join(context_parts)
 
     prompt = f"""
 You are a helpful RAG based document assistant.
 Answer the user's question using only the provided document context.
 If the answer is not present in the context, clearly say that the answer is not available in the uploaded document.
+Do not use outside knowledge.
 Keep the answer simple and clear.
 
 DOCUMENT CONTEXT:
@@ -207,12 +218,23 @@ USER QUESTION:
 ANSWER:
 """
 
-    response = client.models.generate_content(
-        model="gemini-2.5-flash-lite",
-        contents=prompt,
-    )
-    return response.text or "No answer generated."
+    try:
+        response = client.models.generate_content(
+            model="gemini-2.5-flash-lite",
+            contents=prompt,
+        )
+        return response.text or "No answer generated."
 
+    except Exception as e:
+        error_text = str(e)
+
+        if "503" in error_text or "UNAVAILABLE" in error_text or "ServerError" in error_text:
+            return "Gemini API is temporarily unavailable or busy. Please try again after 1-2 minutes."
+
+        if "429" in error_text or "quota" in error_text.lower():
+            return "Gemini API quota limit has been reached. Please try again later or use another API key."
+
+        return "An error occurred while generating the answer. Please try again."
 
 # -----------------------------
 # UI
